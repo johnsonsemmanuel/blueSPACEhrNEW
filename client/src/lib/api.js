@@ -119,6 +119,41 @@ function getDateRangeSync(start, end) {
   return dates
 }
 
+// A handover person has to be available for the whole leave period. Approved
+// leaves make someone unavailable; pending leaves are included too because
+// approving them later would leave the handover uncovered.
+async function getHandoverConflict(handoverTo, startDate, endDate, excludeLeaveId = null) {
+  const employeeId = handoverTo ? parseInt(handoverTo) : null
+  if (!employeeId || !startDate || !endDate) return null
+
+  const leaves = await supabaseQuery('leaves', {
+    select: 'id, start_date, end_date',
+    filters: [
+      { op: 'eq', col: 'employee_id', val: employeeId },
+      { op: 'in', col: 'status', val: ['Approved', 'Pending'] },
+      { op: 'lte', col: 'start_date', val: endDate },
+      { op: 'gte', col: 'end_date', val: startDate },
+    ],
+  })
+  const conflict = (leaves || []).find(l => l.id !== excludeLeaveId)
+  if (!conflict) return null
+
+  const employee = await supabaseQuery('employees', {
+    select: 'name',
+    filters: [{ op: 'eq', col: 'id', val: employeeId }],
+    single: true,
+  })
+  return {
+    name: employee?.name || 'The selected employee',
+    startDate: String(conflict.start_date || '').slice(0, 10),
+    endDate: String(conflict.end_date || '').slice(0, 10),
+  }
+}
+
+function handoverConflictError(conflict) {
+  return `${conflict.name} is already on leave (or has a pending leave) from ${conflict.startDate} to ${conflict.endDate}, which overlaps this handover period. Please choose someone else.`
+}
+
 const ROUTES = {
   'GET /auth/me': async () => {
     const data = await edgeFetch('/me')
@@ -388,6 +423,12 @@ const ROUTES = {
     const emp = await supabaseQuery('employees', { select: 'id', filters: [{ op: 'eq', col: 'user_id', val: user.id }], single: true })
     if (!emp) throw { response: { data: { error: 'Employee profile not found' } } }
 
+    if (body.handover_to && Number(body.handover_to) === Number(emp.id)) {
+      throw { response: { data: { error: 'You cannot assign a handover to yourself' } } }
+    }
+    const conflict = await getHandoverConflict(body.handover_to, body.start_date, body.end_date)
+    if (conflict) throw { response: { data: { error: handoverConflictError(conflict) } } }
+
     const applied_on = new Date().toISOString()
     const total_leave_days = body.is_half_day ? 0.5 : await countWorkingDays(body.start_date, body.end_date)
 
@@ -466,10 +507,27 @@ const ROUTES = {
   'PUT /leaves/:id': async (id, body) => {
     const user = getUser()
     const existing = await supabaseQuery('leaves', {
-      select: 'start_date, end_date, status, employee_id, leave_type_id',
+      select: 'start_date, end_date, status, employee_id, leave_type_id, handover_to',
       filters: [{ op: 'eq', col: 'id', val: parseInt(id) }],
       single: true,
     })
+
+    const changedHandover = body.handover_to !== undefined && parseInt(body.handover_to || 0) !== Number(existing?.handover_to || 0)
+    const changedDates = !!(body.start_date && body.start_date !== String(existing?.start_date || '').slice(0, 10)) ||
+      !!(body.end_date && body.end_date !== String(existing?.end_date || '').slice(0, 10))
+    if (changedHandover || changedDates) {
+      const effectiveHandover = body.handover_to !== undefined ? body.handover_to : existing?.handover_to
+      if (effectiveHandover && Number(effectiveHandover) === Number(existing?.employee_id)) {
+        throw { response: { data: { error: 'A handover cannot be assigned to the employee on leave' } } }
+      }
+      const conflict = await getHandoverConflict(
+        effectiveHandover,
+        body.start_date || existing?.start_date,
+        body.end_date || existing?.end_date,
+        parseInt(id)
+      )
+      if (conflict) throw { response: { data: { error: handoverConflictError(conflict) } } }
+    }
 
     const update = { updated_at: new Date().toISOString() }
     if (body.leave_type_id) update.leave_type_id = parseInt(body.leave_type_id)
@@ -584,6 +642,22 @@ const ROUTES = {
         const available = (leaveType?.days || 0) - used
         if (requested > available) {
           throw { response: { data: { error: `Cannot approve: employee has ${available} day(s) remaining but requested ${requested} day(s)` } } }
+        }
+
+        // Don't approve a leave that would make this employee a handover
+        // person who is on leave for someone else's concurrent leave.
+        const handoverAssignments = await supabaseQuery('leaves', {
+          select: 'id',
+          filters: [
+            { op: 'eq', col: 'handover_to', val: pendingLeave.employee_id },
+            { op: 'in', col: 'status', val: ['Approved', 'Pending'] },
+            { op: 'lte', col: 'start_date', val: pendingLeave.end_date },
+            { op: 'gte', col: 'end_date', val: pendingLeave.start_date },
+            { op: 'neq', col: 'id', val: parseInt(id) },
+          ],
+        })
+        if ((handoverAssignments || []).length > 0) {
+          throw { response: { data: { error: 'Cannot approve: this employee is assigned as a handover person for another leave during the same period. Reassign that handover first.' } } }
         }
       }
     }
@@ -961,13 +1035,30 @@ const ROUTES = {
     return { data: enriched }
   },
 
-  'GET /employees/list': async () => {
+  'GET /employees/list': async ({ startDate, endDate, excludeEmployeeId } = {}) => {
+    const unavailable = new Set()
+    if (excludeEmployeeId) unavailable.add(Number(excludeEmployeeId))
+
+    // Hide anyone on leave (or with a pending leave) during the requested
+    // period so they cannot be selected as a handover person.
+    if (startDate && endDate) {
+      const leaves = await supabaseQuery('leaves', {
+        select: 'employee_id, start_date, end_date',
+        filters: [
+          { op: 'in', col: 'status', val: ['Approved', 'Pending'] },
+          { op: 'lte', col: 'start_date', val: endDate },
+          { op: 'gte', col: 'end_date', val: startDate },
+        ],
+      })
+      ;(leaves || []).forEach(l => unavailable.add(l.employee_id))
+    }
+
     const data = await supabaseQuery('employees', {
       select: 'id, name, employee_id',
       filters: [{ op: 'eq', col: 'is_active', val: 1 }],
       order: { col: 'name', asc: true },
     })
-    return { data: data || [] }
+    return { data: (data || []).filter(e => !unavailable.has(e.id)) }
   },
 
   'GET /employees/departments': async () => {

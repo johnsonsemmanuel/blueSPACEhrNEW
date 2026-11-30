@@ -311,6 +311,40 @@ async function countWorkingDays(start_date, end_date) {
   }).length;
 }
 
+function formatDate(value) {
+  if (!value) return '';
+  return value instanceof Date ? value.toISOString().split('T')[0] : String(value).slice(0, 10);
+}
+
+// A handover person must be available for the whole period they are covering.
+// Approved leaves make someone unavailable; pending leaves are included as well
+// because approving them later would leave the handover uncovered.
+async function getHandoverConflict(handoverTo, startDate, endDate, excludeLeaveId = null) {
+  if (!handoverTo || !startDate || !endDate) return null;
+
+  const [conflicts] = await pool.query(
+    `SELECT id, start_date, end_date FROM leaves
+     WHERE employee_id = ?
+       AND status IN ('Approved', 'Pending')
+       AND start_date <= ? AND end_date >= ?
+       AND id != ?
+     ORDER BY start_date LIMIT 1`,
+    [handoverTo, endDate, startDate, excludeLeaveId || 0]
+  );
+  if (conflicts.length === 0) return null;
+
+  const [employees] = await pool.query('SELECT name FROM employees WHERE id = ?', [handoverTo]);
+  return {
+    name: employees[0]?.name || 'The selected employee',
+    startDate: formatDate(conflicts[0].start_date),
+    endDate: formatDate(conflicts[0].end_date),
+  };
+}
+
+function handoverConflictError(conflict) {
+  return `${conflict.name} is already on leave (or has a pending leave) from ${conflict.startDate} to ${conflict.endDate}, which overlaps this handover period. Please choose someone else.`;
+}
+
 router.post('/', authenticate, async (req, res) => {
   try {
     const { leave_type_id, start_date, end_date, leave_reason, handover_to, handover_notes, is_half_day, contact_during_leave, leave_address } = req.body;
@@ -323,6 +357,14 @@ router.post('/', authenticate, async (req, res) => {
     }
     if (!handover_to) {
       return res.status(400).json({ error: 'Handover staff is required' });
+    }
+    if (Number(handover_to) === Number(req.user.employeeId)) {
+      return res.status(400).json({ error: 'You cannot assign a handover to yourself' });
+    }
+
+    const conflict = await getHandoverConflict(handover_to, start_date, end_date);
+    if (conflict) {
+      return res.status(400).json({ error: handoverConflictError(conflict) });
     }
 
     let diffDays;
@@ -463,6 +505,22 @@ router.put('/:id', authenticate, async (req, res) => {
       return res.status(400).json({ error: 'Only pending leaves can be edited' });
     }
 
+    const bodyChangedHandover = handover_to !== undefined && Number(handover_to) !== Number(leave.handover_to);
+    const bodyChangedDates = !!(start_date && start_date !== formatDate(leave.start_date)) ||
+      !!(end_date && end_date !== formatDate(leave.end_date));
+    const effectiveStartDate = start_date || leave.start_date;
+    const effectiveEndDate = end_date || leave.end_date;
+    const effectiveHandoverTo = handover_to !== undefined ? handover_to : leave.handover_to;
+    if (effectiveHandoverTo && Number(effectiveHandoverTo) === Number(leave.employee_id)) {
+      return res.status(400).json({ error: 'A handover cannot be assigned to the employee on leave' });
+    }
+    if (bodyChangedHandover || bodyChangedDates) {
+      const conflict = await getHandoverConflict(effectiveHandoverTo, effectiveStartDate, effectiveEndDate, leave.id);
+      if (conflict) {
+        return res.status(400).json({ error: handoverConflictError(conflict) });
+      }
+    }
+
     let diffDays;
     if (is_half_day) {
       diffDays = 0.5;
@@ -553,6 +611,28 @@ router.put('/:id/status', authenticate, authorize('Management'), async (req, res
     const { status, remark } = req.body;
     if (!['Approved', 'Rejected'].includes(status)) {
       return res.status(400).json({ error: 'Status must be Approved or Rejected' });
+    }
+
+    if (status === 'Approved') {
+      const [leaveRows] = await pool.query(
+        'SELECT employee_id, start_date, end_date FROM leaves WHERE id = ?',
+        [req.params.id]
+      );
+      if (leaveRows.length > 0) {
+        const lv = leaveRows[0];
+        const [assignments] = await pool.query(
+          `SELECT id FROM leaves
+           WHERE handover_to = ? AND status IN ('Approved', 'Pending')
+             AND start_date <= ? AND end_date >= ? AND id != ?
+           LIMIT 1`,
+          [lv.employee_id, lv.end_date, lv.start_date, req.params.id]
+        );
+        if (assignments.length > 0) {
+          return res.status(400).json({
+            error: 'Cannot approve: this employee is assigned as a handover person for another leave during the same period. Reassign that handover first.',
+          });
+        }
+      }
     }
 
     await pool.query(

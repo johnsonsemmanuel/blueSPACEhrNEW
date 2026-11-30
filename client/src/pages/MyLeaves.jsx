@@ -25,8 +25,18 @@ export default function MyLeaves() {
   useEffect(() => {
     api.get('/leaves').then(r => setLeaves(r.data)).catch(() => {})
     api.get('/leave-types').then(r => setLeaveTypes(r.data)).catch(() => {})
-    api.get('/employees/list').then(r => setEmployees(r.data)).catch(() => {})
   }, [])
+
+  // Only offer handover staff who are available for this leave's dates.
+  useEffect(() => {
+    if (!editModal || !form.start_date || !form.end_date) return
+    const params = `?start_date=${encodeURIComponent(form.start_date)}&end_date=${encodeURIComponent(form.end_date)}`
+    let cancelled = false
+    api.get(`/employees/list${params}`)
+      .then(r => { if (!cancelled) setEmployees(r.data || []) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [editModal, form.start_date, form.end_date])
 
   const filtered = filter === 'All' ? leaves : leaves.filter(l => l.status === filter)
 
@@ -55,6 +65,11 @@ export default function MyLeaves() {
     }
     if (form.is_half_day && !form.half_day_type) {
       toast.error('Please select Morning or Afternoon for your half day')
+      return
+    }
+    if (form.handover_to && employees.length > 0 &&
+        !employees.some(e => Number(e.id) === Number(form.handover_to))) {
+      toast.error('The handover person is on leave during this period. Please choose someone else.')
       return
     }
     setSaving(true)

@@ -35,10 +35,21 @@ export default function ApplyLeave() {
 
   useEffect(() => {
     api.get('/leave-types').then(r => setLeaveTypes(r.data)).catch(() => {})
-    api.get('/employees/list').then(r => setEmployees(r.data)).catch(() => {})
     api.get('/leaves/balance').then(r => setBalance(r.data)).catch(() => {})
     api.get('/leaves/holidays').then(r => setHolidays(r.data)).catch(() => {})
   }, [])
+
+  // Only offer handover staff who are available for the chosen leave period.
+  useEffect(() => {
+    const params = form.start_date && form.end_date
+      ? `?start_date=${encodeURIComponent(form.start_date)}&end_date=${encodeURIComponent(form.end_date)}`
+      : ''
+    let cancelled = false
+    api.get(`/employees/list${params}`)
+      .then(r => { if (!cancelled) setEmployees(r.data || []) })
+      .catch(() => {})
+    return () => { cancelled = true }
+  }, [form.start_date, form.end_date])
 
   // Load draft from localStorage on mount
   useEffect(() => {
@@ -117,6 +128,10 @@ export default function ApplyLeave() {
     if (values.is_half_day && !values.half_day_type) errors.half_day_type = 'Please select Morning or Afternoon'
     if (!values.leave_reason.trim()) errors.leave_reason = 'Reason is required'
     if (!values.handover_to) errors.handover_to = 'Handover person is required'
+    if (values.handover_to && employees.length > 0 &&
+        !employees.some(e => Number(e.id) === Number(values.handover_to))) {
+      errors.handover_to = 'Handover person is on leave during this period. Please choose someone else.'
+    }
     if (values.start_date && values.end_date && !values.is_half_day && new Date(values.end_date) < new Date(values.start_date)) {
       errors.end_date = 'End date must be after start date'
     }
@@ -138,7 +153,7 @@ export default function ApplyLeave() {
       const newErrors = validateForm(form)
       setErrors(newErrors)
     }
-  }, [form, loading])
+  }, [form, loading, employees])
 
   const handleHalfDayToggle = (checked) => {
     if (checked) {

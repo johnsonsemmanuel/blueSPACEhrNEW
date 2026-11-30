@@ -32,9 +32,30 @@ router.get('/', authenticate, authorize('Management'), async (req, res) => {
 
 router.get('/list', authenticate, async (req, res) => {
   try {
-    const [rows] = await pool.query(
-      'SELECT id, name, employee_id FROM employees WHERE is_active = 1 ORDER BY name'
-    );
+    const { start_date, end_date, exclude_employee_id } = req.query;
+    const unavailable = new Set();
+    if (exclude_employee_id) unavailable.add(Number(exclude_employee_id));
+
+    // When a leave period is supplied, hide anyone who is on leave (or has a
+    // pending leave) during that period so they cannot be picked as handover.
+    if (start_date && end_date) {
+      const [conflicts] = await pool.query(
+        `SELECT DISTINCT employee_id FROM leaves
+         WHERE status IN ('Approved', 'Pending') AND start_date <= ? AND end_date >= ?`,
+        [end_date, start_date]
+      );
+      conflicts.forEach(c => unavailable.add(c.employee_id));
+    }
+
+    let query = 'SELECT id, name, employee_id FROM employees WHERE is_active = 1';
+    const params = [];
+    if (unavailable.size > 0) {
+      query += ' AND id NOT IN (?)';
+      params.push(Array.from(unavailable));
+    }
+    query += ' ORDER BY name';
+
+    const [rows] = await pool.query(query, params);
     res.json(rows);
   } catch (err) {
     console.error('Employee list fetch error:', err);
