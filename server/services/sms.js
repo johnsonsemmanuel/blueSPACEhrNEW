@@ -1,7 +1,7 @@
 const pool = require('../config/database');
 
 const INTEK_API_KEY = process.env.INTEK_SMS_API_KEY;
-const INTEK_SENDER_ID = process.env.INTEK_SMS_SENDER_ID || '1';
+const INTEK_SENDER_ID = process.env.INTEK_SMS_SENDER_ID || '276'; // 276 = BlueSPACEHr (approved)
 const INTEK_URL = process.env.INTEK_SMS_URL || 'https://inteksms.top/api/v1/messages/send';
 
 const RATE_LIMIT_DELAY_MS = 120;

@@ -4,7 +4,8 @@
 import { SupabaseClient } from "https://esm.sh/@supabase/supabase-js@2";
 
 const DEFAULT_SMS_URL = "https://inteksms.top/api/v1/messages/send";
-const DEFAULT_SENDER_ID = Deno.env.get("INTEK_SMS_SENDER_ID") || "1"; // Use sender_id from approved list
+// Intek expects the numeric ID of an approved sender name. 276 = BlueSPACEHr.
+const DEFAULT_SENDER_ID = Deno.env.get("INTEK_SMS_SENDER_ID") || "276";
 
 export function normalizePhone(raw: string | null | undefined, countryCode = "234"): string | null {
   if (!raw) return null;
