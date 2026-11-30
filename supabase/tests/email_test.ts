@@ -180,3 +180,46 @@ Deno.test("sendTemplatedEmail builds, sends and writes an email_logs row", async
     Deno.env.delete("RESEND_API_KEY");
   }
 });
+
+Deno.test("sendEmail retries a 429 and then succeeds", async () => {
+  Deno.env.set("RESEND_API_KEY", "test_key");
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls++;
+    return Promise.resolve(
+      calls === 1
+        ? new Response(JSON.stringify({ message: "Too many requests" }), { status: 429 })
+        : new Response(JSON.stringify({ id: "abc" }), { status: 200 })
+    );
+  }) as unknown as typeof fetch;
+  try {
+    const r = await sendEmail({ to: "staff@x.com", subject: "Hello", html: "<p>hi</p>" });
+    assertEquals(r.status, "sent");
+    assertEquals(calls, 2);
+  } finally {
+    globalThis.fetch = original;
+    Deno.env.delete("RESEND_API_KEY");
+  }
+});
+
+Deno.test("sendEmail gives up after four 5xx responses", async () => {
+  Deno.env.set("RESEND_API_KEY", "test_key");
+  const original = globalThis.fetch;
+  let calls = 0;
+  globalThis.fetch = (() => {
+    calls++;
+    return Promise.resolve(
+      new Response(JSON.stringify({ message: "server error" }), { status: 500 })
+    );
+  }) as unknown as typeof fetch;
+  try {
+    const r = await sendEmail({ to: "staff@x.com", subject: "Hello", html: "<p>hi</p>" });
+    assertEquals(r.status, "failed");
+    assertEquals(calls, 4);
+    assertStringIncludes(r.error || "", "server error");
+  } finally {
+    globalThis.fetch = original;
+    Deno.env.delete("RESEND_API_KEY");
+  }
+});
