@@ -33,30 +33,33 @@ router.get('/', authenticate, authorize('Management'), async (req, res) => {
 router.get('/list', authenticate, async (req, res) => {
   try {
     const { start_date, end_date, exclude_employee_id } = req.query;
-    const unavailable = new Set();
-    if (exclude_employee_id) unavailable.add(Number(exclude_employee_id));
+    const selfId = exclude_employee_id ? Number(exclude_employee_id) : null;
+    const onLeave = new Set();
 
-    // When a leave period is supplied, hide anyone who is on leave (or has a
-    // pending leave) during that period so they cannot be picked as handover.
+    // Flag anyone on leave (or with a pending leave) during the supplied
+    // period. They stay in the list so the form can show a disabled badge.
     if (start_date && end_date) {
       const [conflicts] = await pool.query(
         `SELECT DISTINCT employee_id FROM leaves
          WHERE status IN ('Approved', 'Pending') AND start_date <= ? AND end_date >= ?`,
         [end_date, start_date]
       );
-      conflicts.forEach(c => unavailable.add(c.employee_id));
+      conflicts.forEach(c => onLeave.add(Number(c.employee_id)));
     }
 
-    let query = 'SELECT id, name, employee_id FROM employees WHERE is_active = 1';
-    const params = [];
-    if (unavailable.size > 0) {
-      query += ' AND id NOT IN (?)';
-      params.push(Array.from(unavailable));
-    }
-    query += ' ORDER BY name';
-
-    const [rows] = await pool.query(query, params);
-    res.json(rows);
+    const [rows] = await pool.query(
+      'SELECT id, name, employee_id FROM employees WHERE is_active = 1 ORDER BY name'
+    );
+    const enriched = rows.map(e => ({
+      ...e,
+      is_self: selfId !== null && Number(e.id) === selfId,
+      on_leave: onLeave.has(Number(e.id)),
+    }));
+    enriched.sort((a, b) =>
+      Number(a.on_leave || a.is_self) - Number(b.on_leave || b.is_self) ||
+      String(a.name || '').localeCompare(String(b.name || ''))
+    );
+    res.json(enriched);
   } catch (err) {
     console.error('Employee list fetch error:', err);
     res.status(500).json({ error: 'Server error' });

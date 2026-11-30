@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { CalendarCheck, XCircle, Trash2, Edit3, Eye, Sun, Moon } from 'lucide-react'
 import api from '../lib/api'
+import { useAuth } from '../context/AuthContext'
 import Card from '../components/ui/Card'
 import Button from '../components/ui/Button'
 import Input from '../components/ui/Input'
@@ -11,6 +12,7 @@ import { statusBadge } from '../components/ui/Badge'
 import toast from 'react-hot-toast'
 
 export default function MyLeaves() {
+  const { user } = useAuth()
   const [leaves, setLeaves] = useState([])
   const [leaveTypes, setLeaveTypes] = useState([])
   const [employees, setEmployees] = useState([])
@@ -27,16 +29,21 @@ export default function MyLeaves() {
     api.get('/leave-types').then(r => setLeaveTypes(r.data)).catch(() => {})
   }, [])
 
-  // Only offer handover staff who are available for this leave's dates.
+  // Show all staff for this leave's dates, with unavailable staff disabled.
   useEffect(() => {
     if (!editModal || !form.start_date || !form.end_date) return
-    const params = `?start_date=${encodeURIComponent(form.start_date)}&end_date=${encodeURIComponent(form.end_date)}`
+    const parts = [
+      `start_date=${encodeURIComponent(form.start_date)}`,
+      `end_date=${encodeURIComponent(form.end_date)}`,
+    ]
+    const selfId = editing?.employee_id || user?.employeeId
+    if (selfId) parts.push(`exclude_employee_id=${encodeURIComponent(selfId)}`)
     let cancelled = false
-    api.get(`/employees/list${params}`)
+    api.get(`/employees/list?${parts.join('&')}`)
       .then(r => { if (!cancelled) setEmployees(r.data || []) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [editModal, form.start_date, form.end_date])
+  }, [editModal, form.start_date, form.end_date, editing?.employee_id, user?.employeeId])
 
   const filtered = filter === 'All' ? leaves : leaves.filter(l => l.status === filter)
 
@@ -67,10 +74,14 @@ export default function MyLeaves() {
       toast.error('Please select Morning or Afternoon for your half day')
       return
     }
-    if (form.handover_to && employees.length > 0 &&
-        !employees.some(e => Number(e.id) === Number(form.handover_to))) {
-      toast.error('The handover person is on leave during this period. Please choose someone else.')
-      return
+    if (form.handover_to && employees.length > 0) {
+      const selected = employees.find(e => Number(e.id) === Number(form.handover_to))
+      if (!selected || selected.on_leave || selected.is_self) {
+        toast.error(selected?.on_leave
+          ? 'The handover person is on leave during this period. Please choose someone else.'
+          : 'The handover person is not available. Please choose someone else.')
+        return
+      }
     }
     setSaving(true)
     try {
@@ -375,7 +386,11 @@ export default function MyLeaves() {
               placeholder="Who is covering?"
               value={form.handover_to}
               onChange={(e) => setForm({ ...form, handover_to: e.target.value })}
-              options={employees.filter(e => e.id !== null).map((emp) => ({ value: emp.id, label: `${emp.name} (${emp.employee_id})` }))}
+              options={employees.filter(e => e.id !== null).map((emp) => ({
+                value: emp.id,
+                label: `${emp.name}${emp.employee_id ? ` (${emp.employee_id})` : ''}${emp.is_self ? ' — You' : emp.on_leave ? ' — On leave' : ''}`,
+                disabled: Boolean(emp.is_self || emp.on_leave),
+              }))}
             />
             <div>
               <label className="form-label mb-1">

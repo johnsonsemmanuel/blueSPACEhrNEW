@@ -1035,12 +1035,17 @@ const ROUTES = {
     return { data: enriched }
   },
 
-  'GET /employees/list': async ({ startDate, endDate, excludeEmployeeId } = {}) => {
-    const unavailable = new Set()
-    if (excludeEmployeeId) unavailable.add(Number(excludeEmployeeId))
+  'GET /employees/list': async (params = {}) => {
+    // The pages send snake_case query strings; accept camelCase too for
+    // callers that pass the values directly.
+    const startDate = params.start_date || params.startDate
+    const endDate = params.end_date || params.endDate
+    const excludeEmployeeId = params.exclude_employee_id || params.excludeEmployeeId
+    const self = excludeEmployeeId ? Number(excludeEmployeeId) : null
+    const onLeave = new Set()
 
-    // Hide anyone on leave (or with a pending leave) during the requested
-    // period so they cannot be selected as a handover person.
+    // Flag anyone on leave (or with a pending leave) during the requested
+    // period. They stay in the list so the form can show a disabled badge.
     if (startDate && endDate) {
       const leaves = await supabaseQuery('leaves', {
         select: 'employee_id, start_date, end_date',
@@ -1050,7 +1055,7 @@ const ROUTES = {
           { op: 'gte', col: 'end_date', val: startDate },
         ],
       })
-      ;(leaves || []).forEach(l => unavailable.add(l.employee_id))
+      ;(leaves || []).forEach(l => onLeave.add(Number(l.employee_id)))
     }
 
     const data = await supabaseQuery('employees', {
@@ -1058,7 +1063,17 @@ const ROUTES = {
       filters: [{ op: 'eq', col: 'is_active', val: 1 }],
       order: { col: 'name', asc: true },
     })
-    return { data: (data || []).filter(e => !unavailable.has(e.id)) }
+    const enriched = (data || []).map(e => ({
+      ...e,
+      is_self: self !== null && Number(e.id) === self,
+      on_leave: onLeave.has(Number(e.id)),
+    }))
+    // Keep selectable staff first; disabled/badged staff at the bottom.
+    enriched.sort((a, b) =>
+      Number(a.on_leave || a.is_self) - Number(b.on_leave || b.is_self) ||
+      String(a.name || '').localeCompare(String(b.name || ''))
+    )
+    return { data: enriched }
   },
 
   'GET /employees/departments': async () => {

@@ -257,6 +257,24 @@ export async function logEmail(
 // Sends one email through Resend. Returns a status: sent | skipped | failed.
 export type EmailSendStatus = "sent" | "skipped" | "failed";
 
+// Resend allows 10 requests/second. Serialise sends with a small gap and
+// retry transient 429/5xx responses so bulk announcements don't drop emails.
+let sendQueue: Promise<unknown> = Promise.resolve();
+const MIN_SEND_INTERVAL_MS = 150;
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function queueSend<T>(fn: () => Promise<T>): Promise<T> {
+  const run = sendQueue.then(fn, fn);
+  sendQueue = run.then(
+    () => delay(MIN_SEND_INTERVAL_MS),
+    () => delay(MIN_SEND_INTERVAL_MS)
+  );
+  return run;
+}
+
 export async function sendEmail({
   to,
   subject,
@@ -272,24 +290,45 @@ export async function sendEmail({
     return { status: "skipped", error: "RESEND_API_KEY not configured" };
   }
   try {
-    const res = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: `Bearer ${apiKey}`,
-        "Content-Type": "application/json",
-      },
-      body: JSON.stringify({
-        from: Deno.env.get("RESEND_FROM") || FROM_EMAIL,
-        to: [to],
-        subject,
-        html,
-      }),
-    });
-    const body = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      return { status: "failed", error: body?.message || JSON.stringify(body) };
+    for (let attempt = 0; attempt < 4; attempt++) {
+      const res = await queueSend(() =>
+        fetch("https://api.resend.com/emails", {
+          method: "POST",
+          headers: {
+            Authorization: `Bearer ${apiKey}`,
+            "Content-Type": "application/json",
+          },
+          body: JSON.stringify({
+            from: Deno.env.get("RESEND_FROM") || FROM_EMAIL,
+            to: [to],
+            subject,
+            html,
+          }),
+        })
+      );
+      const body = await res.json().catch(() => ({}));
+
+      if (res.status === 429 || res.status >= 500) {
+        if (attempt < 3) {
+          const retryAfter = Number(res.headers.get("retry-after") || 0);
+          const waitMs = retryAfter > 0
+            ? retryAfter * 1000
+            : 400 * Math.pow(2, attempt) + Math.floor(Math.random() * 200);
+          console.warn(
+            `[email] ${res.status} for ${to}; retrying in ${waitMs}ms (attempt ${attempt + 1}/3)`
+          );
+          await delay(waitMs);
+          continue;
+        }
+        return { status: "failed", error: body?.message || JSON.stringify(body) };
+      }
+
+      if (!res.ok) {
+        return { status: "failed", error: body?.message || JSON.stringify(body) };
+      }
+      return { status: "sent" };
     }
-    return { status: "sent" };
+    return { status: "failed", error: "Email retries exhausted" };
   } catch (err) {
     return { status: "failed", error: (err as Error).message };
   }

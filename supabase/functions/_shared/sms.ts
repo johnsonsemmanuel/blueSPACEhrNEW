@@ -150,8 +150,6 @@ export async function sendTemplatedSms(
     return false;
   }
   const { status, error } = await sendSms({ to, content });
-  if (status !== "skipped") {
-    await logSms(supabase, to, content, status, error ?? null);
-  }
+  await logSms(supabase, to, content, status, error ?? null);
   return status === "sent";
 }

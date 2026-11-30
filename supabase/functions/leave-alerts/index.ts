@@ -20,7 +20,7 @@ import { getAdminClient, sendTemplatedEmail } from "../_shared/email.ts";
 import { sendTemplatedSms, normalizePhone } from "../_shared/sms.ts";
 
 const ORG_TIMEZONE = "Africa/Lagos";
-const SEND_CONCURRENCY = 5;
+const SEND_CONCURRENCY = 2;
 // How far back to look for "returned" events. A leave's return is announced on
 // the first working day after its end date, so the only gap a missed run needs
 // to bridge is a long weekend / public holiday (~3 days). Keeping this small

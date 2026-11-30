@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { motion } from 'framer-motion'
 import { CalendarPlus, Send, Phone, MapPin, Users, FileText, Eye, Edit3, CheckCircle, Sun, Moon } from 'lucide-react'
 import api from '../lib/api'
+import { useAuth } from '../context/AuthContext'
 import Card from '../components/ui/Card'
 import Input from '../components/ui/Input'
 import Select from '../components/ui/Select'
@@ -12,6 +13,7 @@ import toast from 'react-hot-toast'
 
 export default function ApplyLeave() {
   const navigate = useNavigate()
+  const { user } = useAuth()
   const [leaveTypes, setLeaveTypes] = useState([])
   const [employees, setEmployees] = useState([])
   const [balance, setBalance] = useState([])
@@ -39,17 +41,20 @@ export default function ApplyLeave() {
     api.get('/leaves/holidays').then(r => setHolidays(r.data)).catch(() => {})
   }, [])
 
-  // Only offer handover staff who are available for the chosen leave period.
+  // Show all staff, but flag anyone who is on leave / pending leave during the
+  // chosen period so the dropdown can disable them with a badge.
   useEffect(() => {
-    const params = form.start_date && form.end_date
-      ? `?start_date=${encodeURIComponent(form.start_date)}&end_date=${encodeURIComponent(form.end_date)}`
-      : ''
+    const parts = []
+    if (form.start_date) parts.push(`start_date=${encodeURIComponent(form.start_date)}`)
+    if (form.end_date) parts.push(`end_date=${encodeURIComponent(form.end_date)}`)
+    if (user?.employeeId) parts.push(`exclude_employee_id=${encodeURIComponent(user.employeeId)}`)
+    const params = parts.length ? `?${parts.join('&')}` : ''
     let cancelled = false
     api.get(`/employees/list${params}`)
       .then(r => { if (!cancelled) setEmployees(r.data || []) })
       .catch(() => {})
     return () => { cancelled = true }
-  }, [form.start_date, form.end_date])
+  }, [form.start_date, form.end_date, user?.employeeId])
 
   // Load draft from localStorage on mount
   useEffect(() => {
@@ -128,9 +133,13 @@ export default function ApplyLeave() {
     if (values.is_half_day && !values.half_day_type) errors.half_day_type = 'Please select Morning or Afternoon'
     if (!values.leave_reason.trim()) errors.leave_reason = 'Reason is required'
     if (!values.handover_to) errors.handover_to = 'Handover person is required'
-    if (values.handover_to && employees.length > 0 &&
-        !employees.some(e => Number(e.id) === Number(values.handover_to))) {
-      errors.handover_to = 'Handover person is on leave during this period. Please choose someone else.'
+    if (values.handover_to && employees.length > 0) {
+      const selected = employees.find(e => Number(e.id) === Number(values.handover_to))
+      if (!selected || selected.on_leave || selected.is_self) {
+        errors.handover_to = selected?.on_leave
+          ? 'The selected person is on leave during this period. Please choose someone else.'
+          : 'Handover person is not available. Please choose someone else.'
+      }
     }
     if (values.start_date && values.end_date && !values.is_half_day && new Date(values.end_date) < new Date(values.start_date)) {
       errors.end_date = 'End date must be after start date'
@@ -371,8 +380,17 @@ export default function ApplyLeave() {
               placeholder="Who is covering your work?"
               value={form.handover_to}
               onChange={(e) => setForm({ ...form, handover_to: e.target.value })}
-              options={employees.filter(e => e.id !== null).map((emp) => ({ value: emp.id, label: `${emp.name} (${emp.employee_id})` }))}
+              options={employees.filter(e => e.id !== null).map((emp) => ({
+                value: emp.id,
+                label: `${emp.name}${emp.employee_id ? ` (${emp.employee_id})` : ''}${emp.is_self ? ' — You' : emp.on_leave ? ' — On leave' : ''}`,
+                disabled: Boolean(emp.is_self || emp.on_leave),
+              }))}
             />
+            {employees.some(e => e.on_leave) && (
+              <p className="text-xs text-amber-600 mt-1">
+                Staff marked “On leave” already have leave overlapping these dates and cannot be selected.
+              </p>
+            )}
             {errors.handover_to && <p className="text-xs text-red-500">{errors.handover_to}</p>}
             <label className="form-label mb-1.5 mt-3">
               Handover Notes (optional)
