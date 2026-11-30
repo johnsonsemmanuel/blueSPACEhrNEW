@@ -39,7 +39,7 @@ async function rateLimitedSend(fn) {
   }
 }
 
-function normalizePhone(raw, countryCode = '234') {
+function normalizePhone(raw, countryCode = '233') {
   if (!raw) return null;
   let s = String(raw).trim().replace(/[\s().-]/g, '');
   if (!s) return null;

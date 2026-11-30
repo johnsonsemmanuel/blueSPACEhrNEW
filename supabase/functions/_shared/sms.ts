@@ -7,7 +7,7 @@ const DEFAULT_SMS_URL = "https://inteksms.top/api/v1/messages/send";
 // Intek expects the numeric ID of an approved sender name. 276 = BlueSPACEHr.
 const DEFAULT_SENDER_ID = Deno.env.get("INTEK_SMS_SENDER_ID") || "276";
 
-export function normalizePhone(raw: string | null | undefined, countryCode = "234"): string | null {
+export function normalizePhone(raw: string | null | undefined, countryCode = "233"): string | null {
   if (!raw) return null;
   let s = String(raw).trim().replace(/[\s().-]/g, "");
   if (!s) return null;
